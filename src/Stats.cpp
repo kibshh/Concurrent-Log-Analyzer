@@ -13,6 +13,60 @@ constexpr std::array<std::string_view, 5> kKnownLevels = {
     "ERROR", "WARNING", "WARN", "INFO", "DEBUG"
 };
 
+bool isDigit(char c) { return c >= '0' && c <= '9'; }
+
+// Skip a leading ISO 8601 datetime: YYYY-MM-DD[T ]HH:MM:SS[.fraction][±HH[:]MM | Z]
+// Returns the index past the timestamp + any trailing space, or 0 if no match.
+std::size_t skipIsoTimestamp(const std::string& s) {
+    if (s.size() < 19) return 0;
+    if (!isDigit(s[0]) || !isDigit(s[1]) || !isDigit(s[2]) || !isDigit(s[3])) return 0;
+    if (s[4] != '-' || !isDigit(s[5]) || !isDigit(s[6]) || s[7] != '-') return 0;
+    if (!isDigit(s[8]) || !isDigit(s[9])) return 0;
+    if (s[10] != 'T' && s[10] != ' ') return 0;
+    if (!isDigit(s[11]) || !isDigit(s[12]) || s[13] != ':') return 0;
+    if (!isDigit(s[14]) || !isDigit(s[15]) || s[16] != ':') return 0;
+    if (!isDigit(s[17]) || !isDigit(s[18])) return 0;
+
+    std::size_t i = 19;
+    if (i < s.size() && s[i] == '.') {
+        ++i;
+        while (i < s.size() && isDigit(s[i])) ++i;
+    }
+    if (i < s.size() && (s[i] == '+' || s[i] == '-')) {
+        ++i;
+        while (i < s.size() && (isDigit(s[i]) || s[i] == ':')) ++i;
+    } else if (i < s.size() && s[i] == 'Z') {
+        ++i;
+    }
+    while (i < s.size() && s[i] == ' ') ++i;
+    return i;
+}
+
+// Build a stable key for a log line by removing volatile parts that would
+// otherwise prevent identical events from collapsing: the leading ISO
+// timestamp and any bracketed numeric PID like "[1746]" -> "[PID]".
+std::string normalizeMessage(const std::string& line) {
+    const std::size_t start = skipIsoTimestamp(line);
+
+    std::string out;
+    out.reserve(line.size() - start);
+
+    for (std::size_t i = start; i < line.size();) {
+        if (line[i] == '[') {
+            std::size_t j = i + 1;
+            while (j < line.size() && isDigit(line[j])) ++j;
+            if (j > i + 1 && j < line.size() && line[j] == ']') {
+                out += "[PID]";
+                i = j + 1;
+                continue;
+            }
+        }
+        out += line[i];
+        ++i;
+    }
+    return out;
+}
+
 std::string_view detectLevel(const std::string& line) {
     for (auto level : kKnownLevels) {
         auto pos = line.find(level);
@@ -28,6 +82,8 @@ std::string_view detectLevel(const std::string& line) {
 
 }  // namespace
 
+Stats::Stats(bool normalize_messages) : normalize_messages_(normalize_messages) {}
+
 void Stats::countLine(const std::string& line) {
     ++total_lines_;
     if (line.empty()) return;
@@ -36,7 +92,12 @@ void Stats::countLine(const std::string& line) {
     if (!level.empty()) {
         ++level_counts_[std::string(level)];
     }
-    ++message_counts_[line];
+
+    if (normalize_messages_) {
+        ++message_counts_[normalizeMessage(line)];
+    } else {
+        ++message_counts_[line];
+    }
 }
 
 void Stats::merge(const Stats& other) {

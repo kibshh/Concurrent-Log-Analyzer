@@ -11,6 +11,8 @@ namespace logan {
 
 class Stats {
 public:
+    explicit Stats(bool normalize_messages = true);
+
     void countLine(const std::string& line);
 
     void merge(const Stats& other);
@@ -22,6 +24,7 @@ public:
     std::vector<std::pair<std::string, std::size_t>> topMessages(std::size_t n) const;
 
 private:
+    bool normalize_messages_ = true;
     std::size_t total_lines_ = 0;
     std::unordered_map<std::string, std::size_t> level_counts_;
     std::unordered_map<std::string, std::size_t> message_counts_;

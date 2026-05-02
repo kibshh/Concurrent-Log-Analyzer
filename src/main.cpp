@@ -17,25 +17,36 @@ struct Options {
     std::size_t threads = 1;
     std::string level_filter;
     std::size_t top_n = 5;
+    bool normalize_messages = true;
 };
 
 [[noreturn]] void usage(const char* prog, int code) {
     std::cerr
-        << "Usage: " << prog << " <log_file> --threads <N> [--level <LEVEL>] [--top <N>]\n"
+        << "Usage: " << prog
+        << " <log_file> --threads <N> [--level <LEVEL>] [--top <N>] [--no-normalize]\n"
         << "  <log_file>          Path to the log file to analyze.\n"
         << "  --threads <N>       Number of worker threads (>= 1).\n"
         << "  --level  <LEVEL>    Only process lines containing LEVEL (e.g. ERROR).\n"
-        << "  --top    <N>        Show top N most frequent messages (default 5).\n";
+        << "  --top    <N>        Show top N most frequent messages (default 5).\n"
+        << "  --no-normalize      Treat each raw line as-is when counting messages.\n"
+        << "                      By default, leading ISO timestamps are stripped and\n"
+        << "                      bracketed PIDs (e.g. [1746]) are replaced with [PID]\n"
+        << "                      so identical events collapse into one entry.\n";
     std::exit(code);
 }
 
 Options parseArgs(int argc, char** argv) {
+    // Handle --help / -h before requiring a positional file argument.
+    for (int i = 1; i < argc; ++i) {
+        std::string a = argv[i];
+        if (a == "-h" || a == "--help") usage(argv[0], 0);
+    }
+
     if (argc < 2) usage(argv[0], 1);
 
     Options opts;
-    opts.file = argv[1];
 
-    for (int i = 2; i < argc; ++i) {
+    for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         auto next = [&](const char* name) -> std::string {
             if (i + 1 >= argc) {
@@ -65,12 +76,24 @@ Options parseArgs(int argc, char** argv) {
                 std::cerr << "invalid --top: " << e.what() << "\n";
                 usage(argv[0], 1);
             }
+        } else if (a == "--no-normalize") {
+            opts.normalize_messages = false;
         } else if (a == "-h" || a == "--help") {
             usage(argv[0], 0);
-        } else {
+        } else if (!a.empty() && a[0] == '-') {
             std::cerr << "unknown argument: " << a << "\n";
             usage(argv[0], 1);
+        } else if (opts.file.empty()) {
+            opts.file = a;
+        } else {
+            std::cerr << "unexpected positional argument: " << a << "\n";
+            usage(argv[0], 1);
         }
+    }
+
+    if (opts.file.empty()) {
+        std::cerr << "missing required <log_file> argument\n";
+        usage(argv[0], 1);
     }
     return opts;
 }
@@ -121,7 +144,8 @@ int main(int argc, char** argv) {
 
         for (const auto& chunk : chunks) {
             pool.emplace_back([&, chunk]() {
-                logan::Worker worker(parser.lines(), chunk, opts.level_filter);
+                logan::Worker worker(parser.lines(), chunk,
+                                     opts.level_filter, opts.normalize_messages);
                 // Local accumulation — single merge into the shared stats per thread.
                 logan::Stats local = worker.run();
                 global.merge(local);
